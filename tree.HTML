@@ -1,0 +1,196 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>高级感手势粒子圣诞树</title>
+    
+ <script src="https://lf6-cdn-tos.bytecdntp.com/cdn/expire-1-M/three.js/r128/three.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/gsap/3.9.1/gsap.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/@mediapipe/hands@0.4.1646424515/hands.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/@mediapipe/camera_utils/camera_utils.js"></script>
+
+    <style>
+        body { margin: 0; background: #050505; color: white; overflow: hidden; font-family: 'Segoe UI', serif; }
+        canvas { display: block; }
+        
+        #ui { position: absolute; top: 20px; left: 20px; z-index: 100; pointer-events: none; }
+        .status-badge { background: rgba(184, 134, 11, 0.2); border: 1px solid #b8860b; padding: 10px 20px; border-radius: 5px; font-size: 14px; letter-spacing: 2px; text-transform: uppercase; margin-bottom: 10px; }
+        
+        #controls { position: absolute; bottom: 30px; left: 50%; transform: translateX(-50%); z-index: 100; display: flex; gap: 20px; }
+        input[type="file"] { display: none; }
+        label { background: #8b0000; color: #ffd700; padding: 12px 25px; border-radius: 30px; cursor: pointer; border: 1px solid #ffd700; transition: 0.3s; font-weight: bold; }
+        label:hover { background: #ffd700; color: #8b0000; box-shadow: 0 0 15px #ffd700; }
+
+        /* 隐藏摄像头预览，仅用于计算 */
+        #video-container { position: absolute; right: 10px; top: 10px; width: 160px; height: 120px; border: 2px solid #b8860b; border-radius: 8px; overflow: hidden; opacity: 0.5; }
+        video { width: 100%; height: 100%; object-fit: cover; transform: scaleX(-1); }
+    </style>
+</head>
+<body>
+
+    <div id="ui">
+        <div class="status-badge" id="state-text">状态: 初始化相机...</div>
+        <div style="font-size: 12px; color: #aaa;">握拳:合拢 | 张手:散开 | 抓取:放大照片 | 旋转手:调整视角</div>
+    </div>
+
+    <div id="controls">
+        <label for="upload">上传你的记忆照片</label>
+        <input type="input" type="file" id="upload" accept="image/*" multiple>
+    </div>
+
+    <div id="video-container">
+        <video id="input_video"></video>
+    </div>
+
+    <script>
+        // --- 核心变量 ---
+        let scene, camera, renderer, composer, bloomPass;
+        let elements = [];
+        let currentState = 'CLOSE'; // CLOSE, SCATTER, ZOOM
+        const videoElement = document.getElementById('input_video');
+        const stateText = document.getElementById('state-text');
+        
+        // 颜色配置
+        const COLORS = {
+            matteGreen: 0x1a3300,
+            metallicGold: 0xffd700,
+            xmasRed: 0x8b0000
+        };
+
+        // --- 初始化场景 ---
+        function initScene() {
+            scene = new THREE.Scene();
+            scene.fog = new THREE.FogExp2(0x000000, 0.05);
+
+            camera = new THREE.PerspectiveCamera(75, window.innerWidth / window.innerHeight, 0.1, 1000);
+            camera.position.set(0, 2, 8);
+
+            renderer = new THREE.WebGLRenderer({ antialias: true });
+            renderer.setSize(window.innerWidth, window.innerHeight);
+            renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+            renderer.toneMapping = THREE.ReinhardToneMapping;
+            document.body.appendChild(renderer.domElement);
+
+            // 辉光后期处理
+            const renderScene = new RenderPass(scene, camera);
+            bloomPass = new UnrealBloomPass(new THREE.Vector2(window.innerWidth, window.innerHeight), 1.5, 0.4, 0.85);
+            bloomPass.threshold = 0.2;
+            bloomPass.strength = 1.2;
+            bloomPass.radius = 0.5;
+
+            composer = new EffectComposer(renderer);
+            composer.addPass(renderScene);
+            composer.addPass(bloomPass);
+
+            // 灯光
+            const ambientLight = new THREE.AmbientLight(0xffffff, 0.5);
+            scene.add(ambientLight);
+            const pointLight = new THREE.PointLight(0xffd700, 2);
+            pointLight.position.set(5, 5, 5);
+            scene.add(pointLight);
+
+            createTreeElements();
+        }
+
+        // --- 创建圣诞树元素 (球、方块、糖果棍、照片) ---
+        function createTreeElements() {
+            const count = 120;
+            const group = new THREE.Group();
+            
+            for (let i = 0; i < count; i++) {
+                let geometry, material;
+                const rand = Math.random();
+                
+                if (rand < 0.4) {
+                    geometry = new THREE.SphereGeometry(0.15, 16, 16);
+                    material = new THREE.MeshStandardMaterial({ color: i % 2 === 0 ? COLORS.metallicGold : COLORS.xmasRed, metalness: 0.9, roughness: 0.1 });
+                } else if (rand < 0.7) {
+                    geometry = new THREE.BoxGeometry(0.2, 0.2, 0.2);
+                    material = new THREE.MeshStandardMaterial({ color: COLORS.matteGreen, roughness: 0.8 });
+                } else {
+                    geometry = new THREE.CylinderGeometry(0.05, 0.05, 0.4);
+                    material = new THREE.MeshStandardMaterial({ color: 0xffffff, emissive: COLORS.xmasRed, emissiveIntensity: 0.2 });
+                }
+
+                const mesh = new THREE.Mesh(geometry, material);
+                
+                // 初始位置：圆锥体 (合拢态)
+                const h = Math.random() * 5;
+                const r = (h / 5) * 2;
+                const angle = Math.random() * Math.PI * 2;
+                
+                mesh.userData.closePos = new THREE.Vector3(
+                    Math.cos(angle) * r,
+                    h - 2.5,
+                    Math.sin(angle) * r
+                );
+                
+                // 散开态位置
+                mesh.userData.scatterPos = new THREE.Vector3(
+                    (Math.random() - 0.5) * 15,
+                    (Math.random() - 0.5) * 15,
+                    (Math.random() - 0.5) * 15
+                );
+
+                mesh.position.copy(mesh.userData.closePos);
+                elements.push(mesh);
+                scene.add(mesh);
+            }
+        }
+
+        // --- 照片处理 ---
+        document.getElementById('upload').addEventListener('change', function(e) {
+            const files = e.target.files;
+            for (let i = 0; i < files.length; i++) {
+                const reader = new FileReader();
+                reader.onload = function(event) {
+                    const texture = new THREE.TextureLoader().load(event.target.result);
+                    const geo = new THREE.PlaneGeometry(1, 1);
+                    const mat = new THREE.MeshBasicMaterial({ map: texture, side: THREE.DoubleSide });
+                    const pic = new THREE.Mesh(geo, mat);
+                    
+                    pic.userData.isPhoto = true;
+                    pic.userData.closePos = new THREE.Vector3((Math.random()-0.5)*2, Math.random()*3-1, (Math.random()-0.5)*2);
+                    pic.userData.scatterPos = new THREE.Vector3((Math.random()-0.5)*10, (Math.random()-0.5)*10, (Math.random()-0.5)*10);
+                    
+                    pic.position.copy(pic.userData.closePos);
+                    elements.push(pic);
+                    scene.add(pic);
+                };
+                reader.readAsDataURL(files[i]);
+            }
+        });
+
+        // --- 状态切换动画 ---
+        function transitionTo(state) {
+            if (currentState === state) return;
+            currentState = state;
+            stateText.innerText = `状态: ${state}`;
+
+            elements.forEach(el => {
+                const target = (state === 'CLOSE') ? el.userData.closePos : el.userData.scatterPos;
+                gsap.to(el.position, {
+                    x: target.x,
+                    y: target.y,
+                    z: target.z,
+                    duration: 1.5,
+                    ease: "power2.inOut"
+                });
+                gsap.to(el.rotation, { x: Math.random()*2, y: Math.random()*2, duration: 1.5 });
+            });
+
+            if (state === 'CLOSE') {
+                gsap.to(camera.position, { z: 8, x: 0, y: 2, duration: 2 });
+            }
+        }
+
+        // --- 手势逻辑 ---
+        const hands = new Hands({
+            locateFile: (file) => `https://cdn.jsdelivr.net/npm/@mediapipe/hands/${file}`
+        });
+
+        hands.setOptions({
+            maxNumHands: 1,
+            modelComplexity: 1,
+            minDetectionConfidence: 0.7,
